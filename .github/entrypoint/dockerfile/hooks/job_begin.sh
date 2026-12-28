@@ -2,7 +2,7 @@
 # Structure: Cell Types – Modulo 6
 # Action https://github.com/${REPO}/actions/runs/${RUN}
 
-hr='------------------------------------------------------------------------------------'
+hr='----------------------------------------------------------------------------------'
 
 echo -e "\n$hr\nGroups\n$hr"
 getent group
@@ -60,24 +60,15 @@ dpkg -l | sort
 echo -e "\n$hr\nExecutables\n$hr"
 find ${PATH//:/ } -maxdepth 1 -executable | sort
 
-if [ -d /mnt/disks/deeplearning/usr/local/sbin ]; then
+# Path to binary
+if [ -d /mnt/disks/deeplearning ]; then
   
   echo -e "\n$hr\n"
-  find /mnt/disks/deeplearning -maxdepth 3 -executable | sort 
+  export PATH="$PATH:/mnt/disks/deeplearning/usr/bin"
+  echo "$PATH" | tr ':' '\n' | xargs -I{} find {} -maxdepth 3 -executable 2>/dev/null | sort
   
   echo -e "\n$hr\nDeepLearning Packages\n$hr"
   /mnt/disks/deeplearning/usr/bin/dpkg -l | sort
-
-  echo -e "\n$hr\nDeepLearning Docker info\n$hr"
-  /mnt/disks/deeplearning/usr/bin/docker info
-  
-  echo -e "\n$hr\nDeepLearning Final Cloud\n$hr"
-  /mnt/disks/deeplearning/usr/bin/gcloud info
-  echo -e "\n$hr\n"
-  /mnt/disks/deeplearning/usr/bin/gcloud info --run-diagnostics
-  
-  echo -e "\n$hr\nDeepLearning Docker containers\n$hr"
-  /mnt/disks/deeplearning/usr/bin/docker container ls -a
 
   #echo -e "\n$hr\nDeepLearning Locate Python\n$hr" 
   #find /mnt/disks/eeplearning -type d -name '*python*' | sort
@@ -99,4 +90,40 @@ if [ -d /mnt/disks/deeplearning/usr/local/sbin ]; then
   #echo -e "\n$hr\nDeepLearning Locate Terraform\n$hr" 
   #find /mnt/disks/deeplearning -type d -name '*terraform*' | sort
 
-fi      
+  # Max retries
+  max_retries=10
+
+  # Interval between checks (10 retries in 10 minutes -> 60s each)
+  interval=60
+
+  for ((i=1; i<=max_retries; i++)); do
+    echo "Check $i of $max_retries..."
+
+    if docker ps --format '{{.Names}}' | grep -wq "^mydb$"; then
+
+      echo -e "\n$hr\nDeepLearning Final Cloud\n$hr" && /mnt/disks/deeplearning/usr/bin/gcloud info
+      echo -e "\n$hr\n" && /mnt/disks/deeplearning/usr/bin/gcloud info --run-diagnostics
+  
+      echo -e "\n$hr\nDeepLearning Docker info\n$hr" && docker info
+      echo -e "\n$hr\n" && docker container ls -a
+
+      echo -e "\n$hr\nRestart mydb container\n$hr"
+      docker restart mydb
+
+      echo "Waiting container stabilization..."
+      sleep 20
+
+      echo -e "\nCondition fulfilled ✅"              
+      exit 0
+    fi
+
+    if [ $i -lt $max_retries ]; then
+      wait=$((i * interval))
+      sleep $wait
+    fi
+  done
+
+  echo "Condition not fulfilled after $max_retries checks ❌"
+  gh workflow run "main.yml" --repo "$REPOSITORY" --raw-field "REMOVE_RUNNER=true"
+
+fi

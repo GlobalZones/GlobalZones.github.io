@@ -1,0 +1,142 @@
+name: Freqtrade Matrix Jobs
+run-name: >
+  Freqtrade Matrix: ${{
+    format('{0}{1}', inputs.RUN_MODE,
+      fromJson(inputs.MATRIX_JSON).reduce_epoch == 2 && '¹' ||
+      fromJson(inputs.MATRIX_JSON).reduce_epoch == 4 && '²' ||
+      fromJson(inputs.MATRIX_JSON).reduce_epoch == 8 && '³' ||
+      fromJson(inputs.MATRIX_JSON).reduce_epoch == 16 && '⁴' ||
+      fromJson(inputs.MATRIX_JSON).reduce_epoch == 32 && '⁵' ||
+      fromJson(inputs.MATRIX_JSON).reduce_epoch == 64 && '⁶' ||
+      fromJson(inputs.MATRIX_JSON).reduce_epoch == 128 && '⁷' ||
+      fromJson(inputs.MATRIX_JSON).reduce_epoch == 256 && '⁸' ||
+      fromJson(inputs.MATRIX_JSON).reduce_epoch == 512 && '⁹' || ''
+    )
+  }} (${{ vars.SCORE }})
+  
+on:
+  workflow_dispatch:
+    inputs:
+      RUN_MODE:
+        description: 'Custom run name'
+        default: 'Hyperopt'
+        required: false
+        type: string
+      MATRIX_JSON:
+        description: "Matrix JSON (as string)"
+        required: true
+
+concurrency:
+  cancel-in-progress: true
+  group: ${{ github.workflow }}
+
+permissions:
+  actions: read
+
+# 🕸️ Global Environment
+env:
+  REMOVE_RUNNER: 'false'
+  SCORE: ${{ vars.SCORE }}
+  RUN_MODE: ${{ inputs.RUN_MODE }}
+  GH_TOKEN: ${{ secrets.ACCESS_TOKEN }}
+  RUNNER_TITLE: "Google-optimized-instance"
+  TARGET_REPOSITORY: ${{ vars.TARGET_REPOSITORY }}
+  
+jobs:
+  feeding:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        FIELDS: ${{ fromJson(inputs.MATRIX_JSON).fields }}
+
+    env:
+      JOBS_ID: 1
+
+    steps:
+      - name: 📥 Checkout Repo
+        uses: actions/checkout@v6
+
+      - name: ⚙️ Build Maps
+        uses: eq19/maps@v8
+        id: build-parser
+        with:
+          credentials: ${{ secrets.GCP_CREDENTIALS }}
+          docker_hub_token: ${{ secrets.DOCKER_HUB_TOKEN }}
+          docker_hub_password: ${{ secrets.DOCKER_HUB_PASSWORD }}
+
+      - name: 🪂 Feed Mapping
+        uses: eq19/feed@v6
+        id: feed-mapping
+        with:
+          credentials: ${{ secrets.GCP_CREDENTIALS }}
+          docker_hub_token: ${{ secrets.DOCKER_HUB_TOKEN }}
+          docker_hub_password: ${{ secrets.DOCKER_HUB_PASSWORD }}
+
+      - name: 🏃‍♂️ Lexering Runner
+        uses: eq19/lexer@v4
+        id: set-lexering
+        with:
+          docker_hub_token: ${{ secrets.DOCKER_HUB_TOKEN }}
+          docker_hub_password: ${{ secrets.DOCKER_HUB_PASSWORD }}
+          initiate_pauli_sum: ${{ toJSON(steps.build-parser.outputs) }}
+          failure_status: ${{ contains(steps.feed-mapping.conclusion, 'failure') }}
+
+      - name: ⚙️ Get artifact ID
+        id: get-artifact-id
+        uses: actions/github-script@v8
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          script: |
+            const matrix = JSON.parse(context.payload.inputs.MATRIX_JSON);
+            const artifactName = 'freqtrade-data';
+            const runId = matrix.run_id;
+
+            for (let i = 0; i < 20; i++) {
+              try {
+                const artifacts = await github.rest.actions.listWorkflowRunArtifacts({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  run_id: runId,
+                });
+
+                const match = artifacts.data.artifacts.find(a => a.name === artifactName);
+
+                if (match) {
+                  core.setOutput('artifact_id', match.id);
+                  return;
+                }
+
+              } catch (e) {
+                console.log(`Attempt ${i + 1} failed: ${e.message}`);
+                await new Promise(r => setTimeout(r, 2000));
+              }
+            }
+
+            throw new Error("Artifact lookup failed after retries");
+
+      - name: Download artifact zip using curl
+        run: |
+          curl -L \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            https://api.github.com/repos/${{ github.repository }}/actions/artifacts/${{ steps.get-artifact-id.outputs.artifact_id }}/zip \
+            -o freqtrade-data.zip            
+               
+      - name: Extract artifact
+        run: unzip -o freqtrade-data.zip -d user_data/data/
+
+      - name: Show contents
+        run: ls -R user_data/data
+
+      - name: 🧠 Run Freqtrade
+        timeout-minutes: 360
+        env:
+          MATRIX_INPUT: ${{ matrix.FIELDS }}
+          ID: ${{ fromJson(inputs.MATRIX_JSON).repo_id }}
+          REDUCE_EPOCH: ${{ fromJson(inputs.MATRIX_JSON).reduce_epoch }}
+        run: |
+          echo "Score: $SCORE"
+          echo "Running $RUN_MODE..."
+          echo "Reduce epoch: $REDUCE_EPOCH"
+          bash user_data/ft_client/test_client/feed.sh $RUN_MODE
